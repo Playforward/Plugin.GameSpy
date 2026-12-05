@@ -1,3 +1,4 @@
+using Plugin.GameSpy.Http;
 using Plugin.GameSpy.Games;
 using System.Globalization;
 using System.Xml.Linq;
@@ -20,8 +21,7 @@ internal static class SakeService
         public string Result { get; } = result;
     }
 
-    [HTTP("POST", "/SakeStorageServer/StorageServer.asmx")]
-    public static bool Call(ServerSender s)
+    public static bool Call(HttpExchange s)
     {
         var call = HttpCall.From(s, "sake");
         call.Capture();
@@ -75,6 +75,27 @@ internal static class SakeService
 
     private static Context Auth(XElement req, GameSpyGame? game)
     {
+        string table = req.Text("tableid") ?? "";
+        int profileId = req.Child("certificate") is not null ? CertificateAuth(req, game) : TicketAuth(req, game);
+        if (table.Length == 0)
+            throw new SakeError("TableNotFound");
+        return new Context(req.Int("gameid") ?? 0, table, profileId);
+    }
+
+    /// <summary>
+    /// The /Public path of later SDKs: the client's login certificate plus a proof that it holds the
+    /// peer key issued with it, instead of a login ticket and secret key.
+    /// </summary>
+    private static int CertificateAuth(XElement req, GameSpyGame? game)
+    {
+        if (Plugin.GameSpy.Auth.LoginCertificate.Authenticate(req, game, out string problem, out bool expired) is { } profile)
+            return profile;
+        Log.Warning("[sake] {Problem}", problem);
+        throw new SakeError(expired ? "LoginTicketExpired" : "LoginTicketInvalid");
+    }
+
+    private static int TicketAuth(XElement req, GameSpyGame? game)
+    {
         var settings = GameSpyPlugin.Settings.Sake;
         string ticket = req.Text("loginTicket") ?? "";
         int? profile = GameSpyPlugin.Profiles.Redeem(ticket);
@@ -85,10 +106,7 @@ internal static class SakeService
             profile = GameSpyPlugin.Profiles.AdoptTicket(ticket,
                 TimeSpan.FromHours(GameSpyPlugin.Settings.Auth.CertificateLifetimeHours));
         }
-        string table = req.Text("tableid") ?? "";
-        if (table.Length == 0)
-            throw new SakeError("TableNotFound");
-        return new Context(req.Int("gameid") ?? 0, table, profile.Value);
+        return profile.Value;
     }
 
     // ---- writes

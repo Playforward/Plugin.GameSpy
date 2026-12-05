@@ -1,5 +1,4 @@
-using Plugin.GameSpy.Auth;
-using Plugin.GameSpy.Sake;
+using Plugin.GameSpy.Http;
 using System.Text;
 
 namespace Plugin.GameSpy.Web;
@@ -19,35 +18,9 @@ namespace Plugin.GameSpy.Web;
 /// </summary>
 internal static class TitleWebPages
 {
-    private const string AuthPath = "/AuthService/AuthService.asmx";
-    private const string SakePath = "/SakeStorageServer/StorageServer.asmx";
-
-    [HTTP("GET", "/{p1}?{!args}")]
-    [HTTP("POST", "/{p1}?{!args}")]
-    [HTTP("GET", "/{p1}/{p2}?{!args}")]
-    [HTTP("POST", "/{p1}/{p2}?{!args}")]
-    [HTTP("GET", "/{p1}/{p2}/{p3}?{!args}")]
-    [HTTP("POST", "/{p1}/{p2}/{p3}?{!args}")]
-    [HTTP("GET", "/{p1}/{p2}/{p3}/{p4}?{!args}")]
-    [HTTP("POST", "/{p1}/{p2}/{p3}/{p4}?{!args}")]
-    [HTTP("GET", "/{p1}/{p2}/{p3}/{p4}/{p5}?{!args}")]
-    [HTTP("POST", "/{p1}/{p2}/{p3}/{p4}/{p5}?{!args}")]
-    [HTTP("GET", "/{p1}/{p2}/{p3}/{p4}/{p5}/{p6}?{!args}")]
-    [HTTP("POST", "/{p1}/{p2}/{p3}/{p4}/{p5}/{p6}?{!args}")]
-    [HTTP("GET", "/{p1}/{p2}/{p3}/{p4}/{p5}/{p6}/{p7}?{!args}")]
-    [HTTP("POST", "/{p1}/{p2}/{p3}/{p4}/{p5}/{p6}/{p7}?{!args}")]
-    [HTTP("GET", "/{p1}/{p2}/{p3}/{p4}/{p5}/{p6}/{p7}/{p8}?{!args}")]
-    [HTTP("POST", "/{p1}/{p2}/{p3}/{p4}/{p5}/{p6}/{p7}/{p8}?{!args}")]
-    public static bool Call(ServerSender s)
+    public static bool Call(HttpExchange s)
     {
-        string path = s.Request.Url.Split('?')[0];
-        // The service routes are registered too; this only makes the outcome
-        // independent of which route the server tries first.
-        if (s.Request.Method == "POST" && path.Equals(AuthPath, StringComparison.OrdinalIgnoreCase))
-            return AuthService.Call(s);
-        if (s.Request.Method == "POST" && path.Equals(SakePath, StringComparison.OrdinalIgnoreCase))
-            return SakeService.Call(s);
-
+        string path = s.Path;
         s.Headers.TryGetValue("host", out var host);
         host = (host ?? "").Split(':')[0];
         if (GameSpyPlugin.Games.ForHost(host) is null)

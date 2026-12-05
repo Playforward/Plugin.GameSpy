@@ -1,3 +1,4 @@
+using Plugin.GameSpy.Http;
 using Plugin.GameSpy.Accounts;
 using Plugin.GameSpy.Games;
 using System.Buffers.Binary;
@@ -31,20 +32,22 @@ internal static class AuthService
         ServerError = 7,
     }
 
-    [HTTP("POST", "/AuthService/AuthService.asmx")]
-    public static bool Call(ServerSender s)
+    public static bool Call(HttpExchange s)
     {
         var call = HttpCall.From(s, "auth");
         call.Capture();
 
         var op = Soap.Operation(call.Body);
         string method = op?.Name.LocalName ?? call.SoapAction[(call.SoapAction.LastIndexOf('/') + 1)..];
-        XElement? response = method switch
+        // Later SDKs (AuthService on <game>.api.gamespy.net) add a "WithGameId"
+        // variant of each call, with a <gameid> field and its own result element.
+        string baseMethod = method.EndsWith(WithGameId, StringComparison.Ordinal) ? method[..^WithGameId.Length] : method;
+        XElement? response = baseMethod switch
         {
-            "LoginProfile" when op is not null => Login(op, byUniqueNick: false, call.Game),
-            "LoginUniqueNick" when op is not null => Login(op, byUniqueNick: true, call.Game),
-            "LoginPs3Cert" when op is not null => LoginPs3Cert(op, call.Game),
-            "LoginRemoteAuth" when op is not null => LoginRemoteAuth(op, call.Game),
+            "LoginProfile" when op is not null => Login(op, byUniqueNick: false, call.Game, method),
+            "LoginUniqueNick" when op is not null => Login(op, byUniqueNick: true, call.Game, method),
+            "LoginPs3Cert" when op is not null => LoginPs3Cert(op, call.Game, method),
+            "LoginRemoteAuth" when op is not null => LoginRemoteAuth(op, call.Game, method),
             _ => null,
         };
         if (response is null)
@@ -57,9 +60,10 @@ internal static class AuthService
         return true;
     }
 
-    private static XElement Login(XElement req, bool byUniqueNick, GameSpyGame? game)
+    private const string WithGameId = "WithGameId";
+
+    private static XElement Login(XElement req, bool byUniqueNick, GameSpyGame? game, string method)
     {
-        string method = byUniqueNick ? "LoginUniqueNick" : "LoginProfile";
         var result = new XElement(Ns + $"{method}Result");
         var code = new XElement(Ns + "responseCode");
         result.Add(code);
@@ -104,9 +108,9 @@ internal static class AuthService
     /// A challenge that differs from the one issued is logged, not refused,
     /// until a capture shows what the SDK puts there.
     /// </summary>
-    private static XElement LoginRemoteAuth(XElement req, GameSpyGame? game)
+    private static XElement LoginRemoteAuth(XElement req, GameSpyGame? game, string method)
     {
-        var result = new XElement(Ns + "LoginRemoteAuthResult");
+        var result = new XElement(Ns + $"{method}Result");
         var code = new XElement(Ns + "responseCode");
         result.Add(code);
 
@@ -116,18 +120,18 @@ internal static class AuthService
         var profile = issued is null ? null : GameSpyPlugin.Profiles.ById(issued.Value.ProfileId);
         if (profile is null)
         {
-            Log.Warning("[auth] LoginRemoteAuth game={Game}: auth token unknown or expired", game?.ToString() ?? "?");
+            Log.Warning("[auth] {Method} game={Game}: auth token unknown or expired", method, game?.ToString() ?? "?");
             code.Value = ((int)LoginResult.InvalidProfile).ToString();
             return result;
         }
         if (!string.Equals(challenge, issued!.Value.Challenge, StringComparison.OrdinalIgnoreCase))
-            Log.Warning("[auth] LoginRemoteAuth: challenge '{Got}' is not the one issued ('{Issued}'); accepting the token anyway",
-                challenge, issued.Value.Challenge);
+            Log.Warning("[auth] {Method}: challenge '{Got}' is not the one issued ('{Issued}'); accepting the token anyway",
+                method, challenge, issued.Value.Challenge);
 
         code.Value = ((int)LoginResult.Success).ToString();
         AddCertificate(result, profile, game);
-        Log.Information("[auth] LoginRemoteAuth game={Game} -> profile {ProfileId} '{Nick}'",
-            game?.ToString() ?? "?", profile.ProfileId, profile.Nick);
+        Log.Information("[auth] {Method} game={Game} -> profile {ProfileId} '{Nick}'",
+            method, game?.ToString() ?? "?", profile.ProfileId, profile.Nick);
         return result;
     }
 
@@ -137,9 +141,9 @@ internal static class AuthService
     /// and challenge the client then presents to GP. OpenSpy answers every
     /// PS3 with one stub account; here each PSN account gets its own profile.
     /// </summary>
-    private static XElement LoginPs3Cert(XElement req, GameSpyGame? game)
+    private static XElement LoginPs3Cert(XElement req, GameSpyGame? game, string method)
     {
-        var result = new XElement(Ns + "LoginPs3CertResult");
+        var result = new XElement(Ns + $"{method}Result");
         var code = new XElement(Ns + "responseCode");
         result.Add(code);
 
@@ -149,8 +153,8 @@ internal static class AuthService
         var ticket = NpTicket.FromText(ticketText);
         if (ticket is null)
         {
-            Log.Warning("[auth] LoginPs3Cert game={Game}: NP ticket missing or unreadable ({Len} characters); see the capture",
-                game?.ToString() ?? "?", ticketText?.Length ?? 0);
+            Log.Warning("[auth] {Method} game={Game}: NP ticket missing or unreadable ({Len} characters); see the capture",
+                method, game?.ToString() ?? "?", ticketText?.Length ?? 0);
             code.Value = ((int)LoginResult.InvalidProfile).ToString();
             return result;
         }
@@ -161,8 +165,8 @@ internal static class AuthService
         code.Value = ((int)LoginResult.Success).ToString();
         result.Add(new XElement(Ns + "authToken", token));
         result.Add(new XElement(Ns + "partnerChallenge", challenge));
-        Log.Information("[auth] LoginPs3Cert game={Game} psn='{OnlineId}' namespace={Ns} partner={Partner} -> profile {ProfileId}",
-            game?.ToString() ?? "?", ticket.OnlineId, namespaceId, partnerCode, profile.ProfileId);
+        Log.Information("[auth] {Method} game={Game} psn='{OnlineId}' namespace={Ns} partner={Partner} -> profile {ProfileId}",
+            method, game?.ToString() ?? "?", ticket.OnlineId, namespaceId, partnerCode, profile.ProfileId);
         return result;
     }
 
@@ -205,28 +209,29 @@ internal static class AuthService
 
     private static XElement Certificate(Profile p, TimeSpan lifetime, string byteOrder, AuthKeys keys)
     {
-        uint expire = (uint)DateTimeOffset.UtcNow.Add(lifetime).ToUnixTimeSeconds();
+        var issued = DateTimeOffset.UtcNow;
+        uint expire = (uint)issued.Add(lifetime).ToUnixTimeSeconds();
         const string cdKeyHash = "D41D8CD98F00B204E9800998ECF8427E"; // MD5 of "": consoles have no CD key
         byte[] serverData = RandomNumberGenerator.GetBytes(128);
 
-        // Signed bytes: the integers, then the strings, then the peer key and
-        // server data as raw bytes, in certificate order.
-        bool big = string.Equals(byteOrder, "big", StringComparison.OrdinalIgnoreCase);
-        using var signed = new MemoryStream();
-        Span<byte> b = stackalloc byte[4];
-        foreach (uint v in new[] { 0u, 1u, (uint)p.PartnerCode, (uint)p.NamespaceId, (uint)p.UserId, (uint)p.ProfileId, expire })
+        var cert = new LoginCertificate
         {
-            if (big) BinaryPrimitives.WriteUInt32BigEndian(b, v);
-            else BinaryPrimitives.WriteUInt32LittleEndian(b, v);
-            signed.Write(b);
-        }
-        signed.Write(Encoding.UTF8.GetBytes(p.Nick));
-        signed.Write(Encoding.UTF8.GetBytes(p.UniqueNick));
-        signed.Write(Encoding.UTF8.GetBytes(cdKeyHash));
-        signed.Write(Convert.FromHexString(keys.PeerModulusHex));
-        signed.Write(Convert.FromHexString(keys.PeerExponentHex));
-        signed.Write(serverData);
-        byte[] signature = keys.Signing.SignData(signed.ToArray(), HashAlgorithmName.MD5, RSASignaturePadding.Pkcs1);
+            Length = 0,
+            Version = 1,
+            PartnerCode = (uint)p.PartnerCode,
+            NamespaceId = (uint)p.NamespaceId,
+            UserId = (uint)p.UserId,
+            ProfileId = (uint)p.ProfileId,
+            ExpireTime = expire,
+            ProfileNick = p.Nick,
+            UniqueNick = p.UniqueNick,
+            CdKeyHash = cdKeyHash,
+            PeerModulusHex = keys.PeerModulusHex,
+            PeerExponentHex = keys.PeerExponentHex,
+            ServerData = serverData,
+        };
+        bool big = string.Equals(byteOrder, "big", StringComparison.OrdinalIgnoreCase);
+        byte[] signature = keys.Signing.SignData(cert.SignedBytes(big), HashAlgorithmName.MD5, RSASignaturePadding.Pkcs1);
 
         return new XElement(Ns + "certificate",
             new XElement(Ns + "length", 0),
@@ -242,6 +247,11 @@ internal static class AuthService
             new XElement(Ns + "peerkeymodulus", keys.PeerModulusHex),
             new XElement(Ns + "peerkeyexponent", keys.PeerExponentHex),
             new XElement(Ns + "serverdata", Convert.ToHexString(serverData)),
-            new XElement(Ns + "signature", Convert.ToHexString(signature)));
+            new XElement(Ns + "signature", Convert.ToHexString(signature)),
+            // Later SDKs (Gotham City Impostors PS3) fail the whole certificate when this is missing:
+            // a string of up to 64 characters, outside the signature, stored and sent back with the
+            // certificate to other services. GameSpy's own format is unknown; the issue time is used.
+            // Older SDKs ignore the extra element.
+            new XElement(Ns + "timestamp", issued.ToUnixTimeSeconds()));
     }
 }

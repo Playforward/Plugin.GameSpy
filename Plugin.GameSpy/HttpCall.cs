@@ -1,4 +1,5 @@
 using Plugin.GameSpy.Games;
+using Plugin.GameSpy.Http;
 using ServerShared.Titles;
 using System.Text;
 
@@ -10,7 +11,7 @@ namespace Plugin.GameSpy;
 /// </summary>
 internal sealed class HttpCall
 {
-    public required ServerSender Sender { get; init; }
+    public required HttpExchange Exchange { get; init; }
 
     /// <summary>"auth", "sake" or "web": the log tag and capture prefix.</summary>
     public required string Service { get; init; }
@@ -28,27 +29,27 @@ internal sealed class HttpCall
     /// <summary>The SOAPAction header without quotes, or "".</summary>
     public string SoapAction { get; private set; } = "";
 
-    public string Path => Sender.Request.Url;
+    public string Path => Exchange.Url;
 
     private string? _captureStem;
 
-    public override string ToString() => $"{Sender.Request.Method} {Host}{Path}";
+    public override string ToString() => $"{Exchange.Method} {Exchange.Scheme}://{Host}{Path}";
 
-    public static HttpCall From(ServerSender sender, string service)
+    public static HttpCall From(HttpExchange exchange, string service)
     {
-        sender.Headers.TryGetValue("host", out var host);
+        exchange.Headers.TryGetValue("host", out var host);
         host ??= "";
         int colon = host.IndexOf(':');
         if (colon >= 0)
             host = host[..colon];
         var call = new HttpCall
         {
-            Sender = sender,
+            Exchange = exchange,
             Service = service,
-            Body = DeChunk(sender, out _),
+            Body = DeChunk(exchange, out _),
             Host = host,
         };
-        if (sender.Headers.TryGetValue("soapaction", out var action))
+        if (exchange.Headers.TryGetValue("soapaction", out var action))
             call.SoapAction = action.Trim().Trim('"');
         call.Game = GameSpyPlugin.Games.ForHost(host);
         if (call.Game is null && UnresolvedHosts.First(host, () => { }))
@@ -62,9 +63,9 @@ internal sealed class HttpCall
     /// <summary>Logs the request and writes it to the capture directory.</summary>
     public void Capture()
     {
-        var request = Sender.Request;
-        Log.Information("[{Service}] {Method} {Host}{Url} action={Action} title={Title} body={Len} bytes",
-            Service, request.Method, Host, request.Url, SoapAction.Length == 0 ? "-" : SoapAction,
+        var request = Exchange;
+        Log.Information("[{Service}] {Method} {Scheme}://{Host}{Url} action={Action} title={Title} body={Len} bytes",
+            Service, request.Method, request.Scheme, Host, request.Url, SoapAction.Length == 0 ? "-" : SoapAction,
             Title?.ToString() ?? "?", Body.Length);
 
         var dir = GameSpyPlugin.Settings.CaptureDir;
@@ -77,7 +78,7 @@ internal sealed class HttpCall
             var stem = System.IO.Path.Combine(dir, $"{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}_{Service}_{Sanitize(what)}");
             var head = new StringBuilder()
                 .Append(request.Method).Append(' ').Append(request.Url).Append(' ').AppendLine(request.Protocol);
-            foreach (var h in Sender.Headers.OrderBy(h => h.Key))
+            foreach (var h in Exchange.Headers.OrderBy(h => h.Key))
                 head.Append(h.Key).Append(": ").AppendLine(h.Value);
             File.WriteAllText(stem + ".req.txt", head.ToString());
             File.WriteAllBytes(stem + ".req.bin", Body);
@@ -105,17 +106,13 @@ internal sealed class HttpCall
                 Log.Warning(e, "[{Service}] could not write response capture", Service);
             }
         }
-        Sender.Response.Clear()
-            .SetBegin(status)
-            .SetHeader("Content-Type", contentType)
-            .SetBody(body);
-        Sender.SendResponse();
+        Exchange.Respond(status, contentType, body);
     }
 
-    private static byte[] DeChunk(ServerSender sender, out string framing)
+    private static byte[] DeChunk(HttpExchange exchange, out string framing)
     {
-        byte[] raw = sender.Request.BodyBytes;
-        if (!sender.Headers.TryGetValue("transfer-encoding", out var te)
+        byte[] raw = exchange.Body;
+        if (!exchange.Headers.TryGetValue("transfer-encoding", out var te)
             || !te.Contains("chunked", StringComparison.OrdinalIgnoreCase))
         {
             framing = $"{raw.Length} bytes as sent";

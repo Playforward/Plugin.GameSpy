@@ -1,8 +1,12 @@
 using ModdableWebServer.Interfaces;
 using Plugin.GameSpy.Accounts;
 using Plugin.GameSpy.Auth;
+using Plugin.GameSpy.Capture;
+using Plugin.GameSpy.Http;
 using Plugin.GameSpy.Games;
 using Plugin.GameSpy.Qr;
+using Plugin.GameSpy.Sb;
+using Plugin.GameSpy.Nn;
 using Plugin.GameSpy.Sake;
 using ServerShared.Controllers;
 using ServerShared.Plugins;
@@ -26,6 +30,10 @@ public class GameSpyPlugin : ServerPlugin<GameSpySettings>
     internal static SakeStore Sake { get; private set; } = null!;
 
     private QrResponder? _qr;
+    private RawCapture? _raw;
+    private HttpsFrontEnd? _https;
+    private ServerBrowser? _sb;
+    private NatNegServer? _natneg;
 
     public override uint Priority => 10;
 
@@ -54,10 +62,24 @@ public class GameSpyPlugin : ServerPlugin<GameSpySettings>
 
         _qr = new QrResponder(Settings.QrPort);
         _qr.Attach();
+
+        _raw = new RawCapture(Settings);
+        _raw.Attach();
+
+        _https = new HttpsFrontEnd(Settings);
+        _https.Attach();
+        _sb = new ServerBrowser(Settings);
+        _sb.Attach();
+        _natneg = new NatNegServer(Settings.NatNegPort);
+        _natneg.Attach();
     }
 
     public override void Stop()
     {
+        _https?.Detach();
+        _sb?.Detach();
+        _natneg?.Detach();
+        _raw?.Detach();
         _qr?.Detach();
         Profiles?.Save();
         Sake?.SaveAll();

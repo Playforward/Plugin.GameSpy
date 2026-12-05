@@ -31,6 +31,50 @@ public sealed class GameSpySettings
     /// </summary>
     public int QrPort { get; set; } = 27900;
 
+    /// <summary>
+    /// Answer the availability check ("is GameSpy up?") for a game name no
+    /// game.json lists, instead of staying silent. A bring-up aid for a new
+    /// game whose GameSpy name is not known yet: the game gets past the check
+    /// and the name is logged so it can go into GameNames. Leave it off
+    /// otherwise; it makes every GameSpy game look served.
+    /// </summary>
+    public bool AnswerUnknownAvailabilityChecks { get; set; } = false;
+
+    /// <summary>
+    /// Ports (TCP or UDP, matched against the listener the bytes arrived on)
+    /// whose raw traffic is logged and written to &lt;CaptureDir&gt;/raw: what a
+    /// game sends to services this plugin does not implement yet, such as the
+    /// server browser (28910), NAT negotiation (27901) or a TLS port. HTTP
+    /// requests are not raw traffic and are captured by their routes instead.
+    /// </summary>
+    public List<int> RawCapturePorts { get; set; } = [];
+
+    /// <summary>Bytes written per connection (TCP) or per peer (UDP) before the raw capture of it stops.</summary>
+    public int RawCaptureMaxBytes { get; set; } = 1 << 20;
+
+    /// <summary>UDP port of NAT negotiation (natneg1/2/3.gamespy.com, 27901). Needs a UDP listener on it. 0 disables it.</summary>
+    public int NatNegPort { get; set; } = 27901;
+
+    /// <summary>
+    /// TCP listener ports of the SB v2 server browser (28910). Each needs a TCP listener in
+    /// ServerAppSettings.json. Lists are encrypted with the game's SecretKey (game.json).
+    /// </summary>
+    public List<int> ServerBrowserPorts { get; set; } = [28910];
+
+    /// <summary>
+    /// TCP ports on which this plugin ends SSL 3.0 itself and serves the
+    /// GameSpy web services inside (GameSpy's SDK always uses 443 for https).
+    /// ServerApp's own TLS cannot speak SSL 3.0 with RC4, which is all the SDK
+    /// offers. Each needs a TCP listener with UseCerts off in ServerAppSettings.json.
+    /// </summary>
+    public List<int> HttpsPorts { get; set; } = [443];
+
+    /// <summary>PKCS#1 PEM of the SSL server key; created on first start.</summary>
+    public string HttpsKeyFile { get; set; } = "Configs/GameSpySsl.pem";
+
+    /// <summary>Size of a newly created SSL server key. GameSpy's hosts used 1024.</summary>
+    public int HttpsKeyBits { get; set; } = 1024;
+
     public AuthSettings Auth { get; set; } = new();
 
     public SakeSettings Sake { get; set; } = new();

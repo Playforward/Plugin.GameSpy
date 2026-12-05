@@ -28,6 +28,13 @@ public sealed class GameSpyGame
     /// </summary>
     public List<string> WebHosts { get; set; } = [];
 
+    /// <summary>
+    /// The game's GameSpy secret key (6 characters, compiled into the game). QR2 uses it to check a
+    /// server's challenge response and the server browser to encrypt lists. Unset: challenge responses
+    /// are accepted unchecked.
+    /// </summary>
+    public string? SecretKey { get; set; }
+
     /// <summary>Overrides Auth.SignatureIntegerByteOrder for this game ("little" or "big").</summary>
     public string? SignatureIntegerByteOrder { get; set; }
 
