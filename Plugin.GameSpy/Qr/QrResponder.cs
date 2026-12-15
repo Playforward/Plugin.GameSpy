@@ -2,6 +2,8 @@ using ServerShared.Controllers;
 using ServerShared.EventArguments;
 using ServerShared.Server;
 using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace Plugin.GameSpy.Qr;
@@ -175,6 +177,58 @@ internal sealed class QrResponder
         session.SendAsync(reply);
         Log.Information("[qr] {From} registered as a {Game} server ('{Host}')", from,
             game?.ToString() ?? server.GameName, server.Keys.GetValueOrDefault("hostname"));
+        if (server.AcceptsUnsolicitedUdp is null)
+            _ = ProbeUnsolicitedAsync(server);
+    }
+
+    private const byte PacketQuery = 0x00;
+    private const byte HostnameKeyId = 1;
+    private static readonly TimeSpan ProbeWait = TimeSpan.FromSeconds(1);
+    private const int ProbeAttempts = 3;
+
+    /// <summary>
+    /// Sends the server a QR2 query (FE FD 00, request id, one server key, no player or team keys) from a
+    /// fresh UDP port, and records whether anything comes back from the server's address. The server browser
+    /// marks servers that answer with the "unsolicited UDP" flag. Clients query those directly over UDP; for
+    /// the rest they fall back to an ICMP ping (traced in the GCI PS3 client, 0x1bd084), which emulators
+    /// cannot send. GameSpy's own master made the same reachability test.
+    /// </summary>
+    internal static async Task ProbeUnsolicitedAsync(QrServer server)
+    {
+        var target = server.PublicEndPoint.Address.IsIPv4MappedToIPv6
+            ? new IPEndPoint(server.PublicEndPoint.Address.MapToIPv4(), server.PublicEndPoint.Port)
+            : server.PublicEndPoint;
+        bool answered = false;
+        try
+        {
+            using var udp = new UdpClient(new IPEndPoint(target.AddressFamily == AddressFamily.InterNetworkV6
+                ? IPAddress.IPv6Any : IPAddress.Any, 0));
+            byte[] id = RandomNumberGenerator.GetBytes(4);
+            byte[] query = [0xFE, 0xFD, PacketQuery, .. id, 1, HostnameKeyId, 0, 0];
+            for (int attempt = 0; attempt < ProbeAttempts && !answered; attempt++)
+            {
+                await udp.SendAsync(query, target);
+                using var wait = new CancellationTokenSource(ProbeWait);
+                try
+                {
+                    while (!answered)
+                    {
+                        var reply = await udp.ReceiveAsync(wait.Token);
+                        answered = reply.RemoteEndPoint.Port == target.Port
+                                   && reply.RemoteEndPoint.Address.MapToIPv4().Equals(target.Address.MapToIPv4());
+                    }
+                }
+                catch (OperationCanceledException) { }
+            }
+        }
+        catch (SocketException ex)
+        {
+            Log.Information("[qr] {Server}: unsolicited-UDP probe failed to run: {Error}", target, ex.Message);
+        }
+        server.AcceptsUnsolicitedUdp = answered;
+        Log.Information("[qr] {Server} ('{Host}') {Result} a query from a fresh port; listed {How}", target,
+            server.Keys.GetValueOrDefault("hostname"), answered ? "answered" : "did not answer",
+            answered ? "for direct UDP queries" : "for ICMP pings only");
     }
 
     /// <summary>

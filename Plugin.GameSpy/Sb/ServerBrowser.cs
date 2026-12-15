@@ -206,7 +206,8 @@ internal sealed class ServerBrowser
         session.SendAsync(output.ToArray());
         Log.Information("[sb] {Peer}: list {From}->{For} filter \"{Filter}\": {Count} server(s){Names}",
             peer, fromGame, forGame, filter, servers.Count,
-            servers.Count == 0 ? "" : " (" + string.Join(", ", servers.Select(s => $"'{s.Keys.GetValueOrDefault("hostname")}' {s.PublicEndPoint}")) + ")");
+            servers.Count == 0 ? "" : " (" + string.Join(", ", servers.Select(s => $"'{s.Keys.GetValueOrDefault("hostname")}' {s.PublicEndPoint} " +
+                    (s.Keys.GetValueOrDefault("natneg") != "1" || s.AcceptsUnsolicitedUdp == true ? "udp-query" : "icmp-ping"))) + ")");
     }
 
     private static void WriteServer(Stream body, QrServer s, string[] fields, IPEndPoint? requester, IPAddress? masterAddress)
@@ -218,9 +219,12 @@ internal sealed class ServerBrowser
         var privateIp = IPAddress.TryParse(s.Keys.GetValueOrDefault("localip0"), out var lip) ? lip : publicEp.Address;
         int privatePort = int.TryParse(s.Keys.GetValueOrDefault("localport"), out int lp) ? lp : publicEp.Port;
         bool natneg = s.Keys.GetValueOrDefault("natneg") == "1";
+        // Clients query a server directly over UDP only with UnsolicitedUdp; without it they ICMP-ping the ICMP
+        // address (GCI PS3 client 0x1bd084). A NatNeg host gets it once it has answered the master's probe.
+        bool unsolicited = !natneg || s.AcceptsUnsolicitedUdp == true;
 
         byte flags = (byte)(HasKeys | PrivateIp | NonstandardPort | NonstandardPrivatePort | IcmpIp
-                            | (natneg ? ConnectNegotiate : UnsolicitedUdp));
+                            | (natneg ? ConnectNegotiate : 0) | (unsolicited ? UnsolicitedUdp : 0));
         body.WriteByte(flags);
         body.Write(publicEp.Address.MapToIPv4().GetAddressBytes());
         body.Write([(byte)(publicEp.Port >> 8), (byte)publicEp.Port]);

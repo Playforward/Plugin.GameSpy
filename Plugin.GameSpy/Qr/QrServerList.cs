@@ -20,6 +20,11 @@ internal sealed class QrServer
     /// <summary>Counter for client-message keys, which the server echoes in its ack.</summary>
     public uint NextMessageKey { get; set; }
     public DateTime LastSeen { get; set; } = DateTime.UtcNow;
+    /// <summary>
+    /// Whether the server answered a query the master sent from a port it had not talked to (see
+    /// <see cref="QrResponder.ProbeUnsolicitedAsync"/>); null until that probe finishes.
+    /// </summary>
+    public bool? AcceptsUnsolicitedUdp { get; set; }
 }
 
 /// <summary>
